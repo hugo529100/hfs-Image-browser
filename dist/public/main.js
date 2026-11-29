@@ -365,6 +365,9 @@
         // 抓清單時 HFS.state.list 的長度；用來偵測刪除／新增後清單過期
         hfsListCount: -1,
         lastListRefreshAt: 0,
+        // 最近一次 mount／watchdog 補掛載的時間（避免重複觸發）
+        lastMountAt: 0,
+        lastWatchMountAt: 0,
         nextButtonSide: 'right',
         detecting: false,
         lastKnownName: '',
@@ -2542,9 +2545,16 @@
         const on = countdownLoadEnabled();
         // 只用 HFS 原生外觀：Ⓒ 用 button.toggled（按下樣式），
         // Ⓣ 就是普通按鈕；不再加半透明／暗調。
-        btn.classList.toggle('toggled', on);
-        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-        btn.title = 'Countdown-load';
+        // 全部寫入都先比對，值沒變就不碰 DOM：這個函式會在每次 DOM 變動時被呼叫，
+        // 無條件寫屬性本身也會產生 MutationRecord，容易跟其他外掛形成變動迴圈。
+        if (btn.classList.contains('toggled') !== on) {
+            btn.classList.toggle('toggled', on);
+        }
+        const pressed = on ? 'true' : 'false';
+        if (btn.getAttribute('aria-pressed') !== pressed) {
+            btn.setAttribute('aria-pressed', pressed);
+        }
+        if (btn.title !== 'Countdown-load') btn.title = 'Countdown-load';
         // 圖標就是模式：Ⓒ＝倒計時加載原圖、Ⓣ＝停用倒計時（縮圖模式）
         const glyph = btn.querySelector('.ib-countdown-glyph');
         if (glyph) {
@@ -3515,6 +3525,7 @@
     // === PATCH 4 END ===
 
     async function mount() {
+        state.lastMountAt = Date.now();
         if (mountInProgress) return;
         // 拖曳中不要重建 / 卸載縮圖條（會把正在拖的節點換掉）；
         // 放手時 class 變動會再觸發 observer → schedule → mount
@@ -4037,11 +4048,15 @@
                             }
                         }
                     }
-                    if (pendingMount) clearTimeout(pendingMount);
-                    pendingMount = setTimeout(() => {
-                        pendingMount = null;
-                        mount();
-                    }, BUILTIN.mountDelayMs);
+                    // 用「已排程就不再重排」的合併方式：其他插件（例如 List-cache
+                    // 的分頁列）可能持續產生 DOM 變動，若每次都重置計時器，
+                    // mount() 會被無限延後 → 檢視器只顯示原生畫面、縮圖條不出現。
+                    if (!pendingMount) {
+                        pendingMount = setTimeout(() => {
+                            pendingMount = null;
+                            mount();
+                        }, BUILTIN.mountDelayMs);
+                    }
                 } else if (mounted && !pendingUnmount) {
                     clearProgressivePreview();
                     pendingUnmount = setTimeout(() => {
@@ -4090,6 +4105,21 @@
             }
             // 刪除／新增後 HFS 清單長度會變 → 重抓圖片清單並重新對位
             checkListChanged();
+            // 自我修復：有圖檢視器卻沒掛載時，直接補一次 mount。
+            // （別的插件持續改 DOM 時，mount 的延遲計時器可能永遠等不到）
+            if (!mounted && !state.dragging && !mountInProgress) {
+                const fsEl = document.querySelector('.file-show');
+                const sh = fsEl ? fsEl.querySelector('img.showing') : null;
+                if (sh) {
+                    const s = sh.getAttribute('src') || '';
+                    const ok = s && (s.startsWith('data:') || s.startsWith('blob:') ||
+                        isImageName(s.split('?')[0].split('/').pop()));
+                    if (ok && Date.now() - (state.lastWatchMountAt || 0) > 500) {
+                        state.lastWatchMountAt = Date.now();
+                        mount();
+                    }
+                }
+            }
         }, 250);
         schedule();
     }
