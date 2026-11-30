@@ -365,6 +365,9 @@
         // 抓清單時 HFS.state.list 的長度；用來偵測刪除／新增後清單過期
         hfsListCount: -1,
         lastListRefreshAt: 0,
+        // 拖曳放手後的提交期間：期間 HFS 會一格一格重繪，
+        // 先不要讓 strip 跟著那些中間索引跑（否則會出現來回拉扯的閃爍）
+        dragCommitting: false,
         // 最近一次 mount／watchdog 補掛載的時間（避免重複觸發）
         lastMountAt: 0,
         lastWatchMountAt: 0,
@@ -1040,20 +1043,31 @@
     //   其他圖 → 照 settle 排程載入
     // 已經載入 / 已排程 / 已在倒計時 → 不重複觸發。
     // ============================================================
+    // 使用者「放大」（＋按鈕、鍵盤、雙指）＝明確要看細節：
+    // 直接開始下載原圖，不等 settle 延遲、也不跑巨型圖的 3 秒倒計時。
+    // 縮圖只會在等待期間暫時頂著顯示（載入完成就交棒）。
     function requestOriginalForZoom() {
         const idx = state.currentIndex;
         if (idx < 0 || idx >= state.images.length) return;
+        if (state.dragging) return;
         const img = state.images[idx];
         if (!img) return;
         if (isImageAlreadyLoaded(img)) return;
-        if (hugeState.el && hugeState.targetIndex === idx) return;
-        if (state.settleTimer && state.pendingLoadIndex === idx) return;
-        armProgressivePreview(img);
-        if (isHugeImage(img)) {
-            startHugeCountdown(idx, true);
-        } else {
-            scheduleLoad(idx, true);
+        // 已經在載入同一張 → 不要重設 src（會讓下載重新開始）
+        const eff = getEffectiveImageUrl(img);
+        const showing = getMainImage();
+        if (showing) {
+            const src = showing.getAttribute('src') || '';
+            if (src && !src.startsWith('data:') &&
+                normalizeUrl(src) === normalizeUrl(eff)) return;
         }
+        if (canvasState.pendingSrc &&
+            normalizeUrl(canvasState.pendingSrc) === normalizeUrl(img.url)) return;
+        if (canvasState.active && canvasState.srcUrl &&
+            normalizeUrl(canvasState.srcUrl) === normalizeUrl(eff)) return;
+        armProgressivePreview(img);
+        // forceHugeLoad：清掉倒計時遮罩、取消 settle、開閘門並以 force 載入
+        forceHugeLoad(idx);
     }
 
     function zoomImage(direction, factor) {
@@ -2403,7 +2417,10 @@
         });
     }
 
-    function updateFileInfo(index) {
+    function updateFileInfo(index, opts) {
+        // drag: 拖曳中即時更新資訊列，但不發網路請求（HEAD / ?ib_meta=1），
+        // 先用清單已有的 size／時間顯示，尺寸等放手導航後再補。
+        const dragMode = !!(opts && opts.drag);
         if (!state.fileInfoEl) return;
         const img = state.images[index];
         if (!img) {
@@ -2448,10 +2465,15 @@
                 apply(cached, cached.res);
             } else {
                 apply(cached, null);
-                resolveResolution(img, cached).then(r => {
-                    if (state.images[state.currentIndex] === img) apply(cached, r);
-                });
+                if (!dragMode) {
+                    resolveResolution(img, cached).then(r => {
+                        if (state.images[state.currentIndex] === img) apply(cached, r);
+                    });
+                }
             }
+        } else if (dragMode) {
+            // 拖曳中：直接用清單資料（size / ctime / mtime），不發請求
+            apply({ size: img.size, ctime: img.ctime, mtime: img.mtime }, null);
         } else {
             state.fileInfoEl.innerHTML = '';
             fetchFileMeta(img).then(meta => {
@@ -2462,7 +2484,7 @@
             }).catch(() => { });
         }
         // 原圖一載入完成就補上尺寸（不必再點一次滑鼠）
-        watchShowingForResolution(img);
+        if (!dragMode) watchShowingForResolution(img);
     }
 
     // 原圖載入完成 → 立刻補上 Ⓡ/Ⓐ/Ⓟ。
@@ -3177,24 +3199,74 @@
         scheduleLoad(suspended.index);
     }
 
+    // ============================================================
+    // 滑鼠滾輪：慢滾逐張、快滾加速（像手指滑動的慣性）
+    //
+    // 原本是「每個 wheel 事件最多跳一張、120ms 節流」，所以慢滾與快滾
+    // 都是固定節奏。這裡改成累積式：
+    //   1. 累積滾輪位移，每累積到「一張的門檻」才換一張；
+    //   2. 門檻隨滾動速度下降（慢滾 55px/張、快滾降到 16px/張）；
+    //   3. 換圖的間隔也隨速度縮短（慢滾 110ms、快滾 55ms），
+    //      快的話一次事件最多推進 3 張。
+    // 方向反轉或停頓超過 180ms 就視為新的一段，重新累積。
+    // ============================================================
+    const WHEEL_CFG = {
+        slowStepPx: 55,      // 慢滾：每張需要累積的滾輪像素
+        fastStepPx: 18,      // 快滾：門檻降低（加速感）
+        fastRatePx: 4.5,     // px/ms，達到這個速度才算「快滾」（調高＝不那麼靈敏）
+        slowGapMs: 110,      // 慢滾時兩次換圖的最小間隔
+        minGapMs: 60,        // 快滾時的最小間隔
+        burstResetMs: 220,   // 停頓超過這個時間就重新累積
+        maxBatch: 3,         // 單次最多推進幾張
+    };
+    let wheelAcc = 0;
+    let wheelDir = 0;
+    let wheelLastAt = 0;
+    let wheelRate = 0;
+    let wheelLastNavAt = 0;
+
     function onWheel(e) {
         if (state.collapsed) return;
         if (zoomState.scale > 1) return;
-        const now = Date.now();
-        if (now - state.lastWheelTime < BUILTIN.wheelDebounceMs) return;
-        let dir = 0;
-        if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) dir = e.deltaX > 0 ? 1 : -1;
-        else dir = e.deltaY > 0 ? 1 : -1;
-        const magnitude = Math.max(Math.abs(e.deltaX), Math.abs(e.deltaY));
-        let step = 1 + Math.floor(Math.max(0, magnitude - 50) / 100);
-        step = Math.min(step, BUILTIN.maxWheelStep);
-        const target = state.currentIndex + dir * step;
-        const clamped = Math.max(0, Math.min(state.images.length - 1, target));
-        if (clamped === state.currentIndex) return;
+        if (!state.images.length) return;
+
+        const now = performance.now();
+        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
+        const dx = (e.deltaX || 0) * unit;
+        const dy = (e.deltaY || 0) * unit;
+        const mag = Math.max(Math.abs(dx), Math.abs(dy));
+        if (!mag) return;
+        const dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 1 : -1) : (dy > 0 ? 1 : -1);
+
+        // 新的一段滾動（方向反轉或停頓夠久）→ 重新累積，回到慢速門檻
+        if (dir !== wheelDir || now - wheelLastAt > WHEEL_CFG.burstResetMs) {
+            wheelAcc = 0;
+            wheelRate = 0;
+        }
+        const dt = Math.max(1, now - wheelLastAt);
+        wheelRate = wheelRate * 0.55 + (mag / dt) * 0.45;
+        wheelDir = dir;
+        wheelLastAt = now;
+        wheelAcc += mag;
+
+        // 速度 → 0..1 的加速係數
+        const t = Math.max(0, Math.min(1, (wheelRate - 0.6) / (WHEEL_CFG.fastRatePx - 0.6)));
+        const stepPx = WHEEL_CFG.slowStepPx + (WHEEL_CFG.fastStepPx - WHEEL_CFG.slowStepPx) * t;
+        let steps = Math.floor(wheelAcc / stepPx);
+        if (steps <= 0) return;                        // 還沒累積夠，先不動
+        steps = Math.min(steps, WHEEL_CFG.maxBatch);
+
+        const gap = WHEEL_CFG.slowGapMs + (WHEEL_CFG.minGapMs - WHEEL_CFG.slowGapMs) * t;
+        if (now - wheelLastNavAt < gap) return;        // 太快了：保留累積，下個事件再推進
+
+        wheelAcc -= steps * stepPx;
+        if (wheelAcc < 0) wheelAcc = 0;
+        const target = Math.max(0, Math.min(state.images.length - 1, state.currentIndex + dir * steps));
+        if (target === state.currentIndex) return;
         e.preventDefault();
         e.stopPropagation();
-        state.lastWheelTime = now;
-        navigateTo(clamped);
+        wheelLastNavAt = now;
+        navigateTo(target);
     }
 
     function onKeyDown(e) {
@@ -3236,6 +3308,29 @@
         }
     }
 
+    // ============================================================
+    // 拖曳切換時的外部回饋：Click-sounds / Click-vibration
+    //
+    // 這兩個外掛只監聽真正的 pointerup / click，所以「拖著縮圖列滑動」
+    // 期間完全不會有回饋，一直到放手的那一下才有聲音／震動。
+    // 這裡在每次切換到新的一張時主動呼叫它們公開的 API：
+    //   window.clickVibration.tap()  → 震動（含與音效的延遲同步）
+    //   window.clickSounds.click()   → 音效
+    // 沒安裝（或使用者在設定裡關掉）就靜靜跳過。
+    // 呼叫順序刻意與真實點擊一致：先震動、再音效，
+    // 這樣 Click-sounds 的 sync delay 才會算對。
+    // ============================================================
+    function pingSwitchFeedback() {
+        try {
+            const vib = window.clickVibration;
+            if (vib && typeof vib.tap === 'function') vib.tap();
+        } catch (e) { }
+        try {
+            const snd = window.clickSounds;
+            if (snd && typeof snd.click === 'function') snd.click();
+        } catch (e) { }
+    }
+
     function bindTouchEvents(strip) {
         let armed = false;
         let dragging = false;
@@ -3248,6 +3343,19 @@
         let previewIndex = -1;
         let lastSwitchAt = 0;
         let suspendedLoad = null;  // 拖曳前被暫停的延遲載入／倒計時
+
+        // === 放手後的細微慣性滑行 ===
+        // 甩動縮圖列時，放手後讓它再滑一小段（最多約 1.6 格、420ms），
+        // 滑行中照樣更新高亮／預覽／計數與聲音回饋，停下來才提交導航。
+        const INERTIA = {
+            minV: 0.20,       // px/ms：低於這個速度視為普通放手
+            maxMs: 520,       // 滑行最長時間
+            maxItems: 2.6,    // 最多再多滑幾格（距離上限）
+            minItems: 0.35,   // 最少滑幾格（甩一下也有感覺）
+            msPerPx: 90,      // 速度 → 距離：v0(px/ms) × 90ms
+        };
+        let samples = [];      // 最近的觸控取樣 {t, x}
+        let inertiaFrame = 0;
 
         function clearFrame() {
             if (frame) { cancelAnimationFrame(frame); frame = 0; }
@@ -3279,7 +3387,109 @@
                 if (state.counterEl) {
                     state.counterEl.textContent = `${idx + 1} / ${state.images.length}`;
                 }
+                // 資訊列跟著拖曳即時更新（Ⓡ/Ⓐ/Ⓟ 之後由導航補上）
+                updateFileInfo(idx, { drag: true });
+                // 每一張切換都給聲音 + 震動（不必等放手）
+                pingSwitchFeedback();
             }
+        }
+
+        function stopInertia() {
+            if (inertiaFrame) {
+                cancelAnimationFrame(inertiaFrame);
+                inertiaFrame = 0;
+            }
+        }
+
+        // 用最近 ~120ms 的位移估算放手速度（px/ms，正=往右）
+        function dragVelocity() {
+            if (samples.length < 2) return 0;
+            const last = samples[samples.length - 1];
+            let first = samples[0];
+            for (let i = samples.length - 1; i >= 0; i--) {
+                if (last.t - samples[i].t > 120) break;
+                first = samples[i];
+            }
+            const dt = last.t - first.t;
+            if (dt < 8) return 0;
+            return (last.x - first.x) / dt;
+        }
+
+        // 放手速度 → 一個明確的滑行距離，再用 ease-out 走完。
+        // 比「指數衰減 + 速度門檻」好預測：快甩約滑 2.6 格、輕甩約 0.4 格。
+        function startInertia(vx) {
+            const itemW = (metrics && metrics.itemW) || 80;
+            const dir = vx > 0 ? 1 : -1;
+            const speed = Math.abs(vx);
+            const travel = Math.max(
+                INERTIA.minItems * itemW,
+                Math.min(INERTIA.maxItems * itemW, speed * INERTIA.msPerPx)
+            );
+            const anchorDx = latestDx;
+            const targetDx = anchorDx + dir * travel;
+            const dur = Math.max(180, Math.min(INERTIA.maxMs, 160 + speed * 70));
+            const started = performance.now();
+            const step = now => {
+                // strip 被換掉／卸載就收手，不要卡在半空中
+                if (!state.trackEl || !metrics) {
+                    inertiaFrame = 0;
+                    dragging = false;
+                    setStripDragging(false);
+                    state.dragPreviewIndex = -1;
+                    return;
+                }
+                const p = Math.min(1, (now - started) / dur);
+                const eased = 1 - Math.pow(1 - p, 3);   // ease-out cubic
+                latestDx = anchorDx + (targetDx - anchorDx) * eased;
+                applyDragFrame();
+                if (p >= 1) {
+                    inertiaFrame = 0;
+                    latestDx = targetDx;
+                    commitDragRelease();
+                    return;
+                }
+                inertiaFrame = requestAnimationFrame(step);
+            };
+            inertiaFrame = requestAnimationFrame(step);
+        }
+
+        // 放手（或慣性結束）時：以目前的視覺位置決定最終索引並提交一次導航
+        async function commitDragRelease() {
+            stopInertia();
+            dragging = false;
+            const target = indexAtDx(latestDx);
+            metrics = null;
+            setStripDragging(false);
+            state.dragPreviewIndex = -1;
+            if (target >= 0 && target !== state.currentIndex &&
+                Date.now() - state.mountedAt >= BUILTIN.coldStartMs) {
+                // 讓放手瞬間的預覽就是最終目標（最後一次節流可能還沒切到）
+                if (target !== dragPreviewIndex) showDragPreview(target);
+                // 整個拖曳只提交一次真正的導航（倒計時／載入由 navigateTo 重新起算）
+                const pendingSuspended = suspendedLoad;
+                suspendedLoad = null;
+                // 提交期間（navigateTo 會 click 上一張／下一張按鈕逐格走）
+                // 先凍結 strip，避免它跟著中間索引來回拉扯；最後再由
+                // navigateTo 的 updateActive(target) 一次平滑置中。
+                state.dragCommitting = true;
+                try {
+                    await navigateTo(target);
+                } catch (e) {
+                } finally {
+                    state.dragCommitting = false;
+                }
+                // 保險：若導航最終沒完成，別讓預覽層一直蓋著主圖，也把原本那張的載入還原
+                const guardEl = dragPreviewEl;
+                setTimeout(() => {
+                    if (dragPreviewEl && dragPreviewEl === guardEl) dropDragPreview();
+                    if (state.currentIndex !== target) rearmSuspendedLoad(pendingSuspended);
+                }, 5000);
+            } else {
+                restoreAfterDrag();
+                rearmSuspendedLoad(suspendedLoad);
+                suspendedLoad = null;
+            }
+            flushDeferredViewportChange();
         }
 
         // 保險索：strip 若在拖曳中被 HFS 換掉，touchend 不會回到 strip 上，
@@ -3298,6 +3508,7 @@
 
         function cancelDrag() {
             clearFrame();
+            stopInertia();
             releaseGuard();
             const wasDragging = dragging;
             dragging = false;
@@ -3316,9 +3527,13 @@
             if (state.collapsed) return;
             if (e.touches.length !== 1) return;
             if (Date.now() - state.mountedAt < BUILTIN.coldStartMs) return;
+            // 上一段慣性滑行還沒結束就被再按一次：先讓它落地（提交導航）
+            if (inertiaFrame) commitDragRelease();
             const t = e.touches[0];
             armed = true;
             dragging = false;
+            stopInertia();
+            samples = [];
             suspendedLoad = null;
             startX = t.clientX;
             startY = t.clientY;
@@ -3368,6 +3583,8 @@
             }
             if (e.touches.length !== 1) { cancelDrag(); return; }
             latestDx = e.touches[0].clientX - startX;
+            samples.push({ t: performance.now(), x: e.touches[0].clientX });
+            if (samples.length > 8) samples.shift();
             // 必須在事件處理器內同步 preventDefault（不能等 rAF），
             // 否則 iOS 仍會補一個 click，拖完又跳一次圖。
             if (e.cancelable) e.preventDefault();
@@ -3387,31 +3604,14 @@
                 flushDeferredViewportChange(80);
                 return;
             }
-            dragging = false;
-            const target = indexAtDx(latestDx);
-            metrics = null;
-            setStripDragging(false);
-            state.dragPreviewIndex = -1;
-            if (target >= 0 && target !== state.currentIndex &&
-                Date.now() - state.mountedAt >= BUILTIN.coldStartMs) {
-                // 讓放手瞬間的預覽就是最終目標（最後一次節流可能還沒切到）
-                if (target !== dragPreviewIndex) showDragPreview(target);
-                // 整個拖曳只提交一次真正的導航（倒計時／載入由 navigateTo 重新起算）
-                const pendingSuspended = suspendedLoad;
-                suspendedLoad = null;
-                navigateTo(target);
-                // 保險：若導航最終沒完成，別讓預覽層一直蓋著主圖，也把原本那張的載入還原
-                const guardEl = dragPreviewEl;
-                setTimeout(() => {
-                    if (dragPreviewEl && dragPreviewEl === guardEl) dropDragPreview();
-                    if (state.currentIndex !== target) rearmSuspendedLoad(pendingSuspended);
-                }, 5000);
-            } else {
-                restoreAfterDrag();
-                rearmSuspendedLoad(suspendedLoad);
-                suspendedLoad = null;
+            const vx = dragVelocity();
+            samples = [];
+            // 甩得夠快 → 先滑行一小段，停下來才提交（細微慣性）
+            if (Math.abs(vx) >= INERTIA.minV && state.trackEl && metrics) {
+                startInertia(vx);
+                return;
             }
-            flushDeferredViewportChange();
+            commitDragRelease();
         }
         strip.addEventListener('touchstart', onTouchStart, { passive: true });
         strip.addEventListener('touchmove', onTouchMove, { passive: false });
@@ -3566,8 +3766,11 @@
             const idx = findCurrentIndex();
             // HFS 自己換圖（刪除跳下一張）時，舊預覽層要交棒，否則主圖一直被藏住
             if (idx >= 0) resyncPreviewForDomChange(idx);
-            if (idx >= 0 && idx !== state.currentIndex) updateActive(idx, true);
-            else centerOnIndex(state.currentIndex, true);
+            // 拖曳提交期間：HFS 會一格一格重繪，strip 先不要跟著跑
+            if (!state.dragCommitting) {
+                if (idx >= 0 && idx !== state.currentIndex) updateActive(idx, true);
+                else centerOnIndex(state.currentIndex, true);
+            }
             bindZoomDrag();
             bindShowingContainerClick();
             return;
@@ -4039,10 +4242,12 @@
                                     // 舊的漸進預覽可能還綁在同一個 <img> 上，
                                     // 不交棒的話新圖會一直被藏住 → 主界面看起來沒切換
                                     resyncPreviewForDomChange(idx);
-                                    if (idx >= 0 && idx !== state.currentIndex) {
-                                        updateActive(idx, false);
-                                    } else if (idx >= 0) {
-                                        centerOnIndex(idx, true);
+                                    if (!state.dragCommitting) {
+                                        if (idx >= 0 && idx !== state.currentIndex) {
+                                            updateActive(idx, false);
+                                        } else if (idx >= 0) {
+                                            centerOnIndex(idx, true);
+                                        }
                                     }
                                 }
                             }

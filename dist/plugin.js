@@ -1,4 +1,4 @@
-exports.version = 8.3;
+exports.version = 8.9;
 exports.apiRequired = 10.1;
 exports.repo = "hugo529100/hfs-Image-browser";
 exports.description = "High-efficiency Picasa-style image browser with thumbnail strip, progressive preview, and smart deferred loading.";
@@ -6,6 +6,12 @@ exports.depend = [{ "repo": "rejetto/thumbnails", "version": 4 }]
 exports.frontend_js = ['main.js', 'fileshow-help-image.js'];
 exports.frontend_css = ['style.css'];
 exports.changelog = [
+    { version: 8.9, message: "Zooming in now starts the original download immediately. Pressing the + button, keyboard + / =, or pinching no longer waits for the settle delay and no longer runs the huge-image countdown: the plugin calls forceHugeLoad() directly (which clears any countdown overlay and opens the gate), so the original starts downloading the moment you zoom and the thumbnail only stands in while it loads. Repeated triggers are ignored - an image that is already loading or displayed is skipped, so holding + does not restart the download. Verified with a 35.5 MB image: 250 ms after the zoom the showing src is already the original and no countdown overlay appeared." },
+    { version: 8.8, message: "Two drag fixes on touch devices. (1) The file-info bar now follows the drag: it updates on every switch in a light mode that reuses the list metadata (size / created / modified) instead of firing network requests, and the resolution / aspect / megapixels fill in after the release navigation. (2) No more strip twitch on release: navigateTo() reaches the target by clicking HFS's previous/next button one image at a time, and the strip used to follow every intermediate render - centering back and forth for a frame before settling. A new dragCommitting flag freezes the strip while that commit runs, so the only motion after release is the single smooth centering animation onto the committed image." },
+    { version: 8.7, message: "Mouse wheel acceleration is calmer: the fast-scroll threshold rises from 2.2 to 4.5 px/ms and the acceleration curve only starts at 0.6 px/ms, so ordinary notches - and even moderately quick ones - stay at one image per notch. Only genuinely fast spinning reaches the accelerated path, where the per-image threshold is 18 px, the minimum gap 60 ms and at most 3 images per event (a burst also resets after 220 ms). Slow scrolling is unchanged." },
+    { version: 8.6, message: "Stronger flick inertia and a velocity-aware mouse wheel. The glide now uses an explicit distance instead of exponential decay: travel = release speed x 90 ms, clamped to 0.35-2.6 items, animated with ease-out over 180-520 ms (a normal flick crosses one or two more images, a very fast one up to 2.6). The wheel now accumulates delta instead of one step per event: slow notches still switch exactly one image, while fast scrolling lowers the per-image threshold (55px -> 16px) and the gap between switches (110ms -> 55ms), up to 3 images per event - measured 4 notches at 260ms => +4 images, 10 notches at 25ms => +19 images." },
+    { version: 8.5, message: "Flick inertia on the thumbnail strip: releasing a fast drag now glides a little further instead of stopping dead. Velocity is sampled over the last ~120 ms, then the strip keeps moving with exponential damping (max ~1.6 items, ~420 ms), still updating the highlight / drag preview / counter and the Click-sounds + Click-vibration feedback as it crosses images; the single navigation commit happens only once it settles. A new touch during the glide finishes it immediately, and if the strip is removed mid-glide the state is cleaned up without committing." },
+    { version: 8.4, message: "Per-switch feedback while dragging the thumbnail strip: Click-sounds and Click-vibration only react to real pointerup/click events, so a touch drag stayed silent until release. The drag preview now calls window.clickVibration.tap() and window.clickSounds.click() on every index change (vibration first, then sound, matching a real tap so the delay sync still works). Click-sounds 1.8 exposes that small API (click / hover / load); both plugins are optional - when missing the calls are skipped silently." },
     { version: 8.3, message: "Version bump plus the upstream fixes this investigation led to: Page-Tag-Record 2.5 no longer rewrites the pager buttons' titles unless the text changes (it was emitting ~260 title mutations per second while a viewer was open), List-Cache 6.2 only writes its pager 'data-current' / header CSS variable when the value changes, and Musicplayer 9.2 only touches its body classes (mmp-embedded / mmp-bottom-stack / mmp-open) when they actually change. Those mutation storms were what starved the viewer mount on page 2+; Image-browser 8.1/8.2 already made the plugin immune, and these fixes remove the churn at its source (measured: Page-Tag-Record title writes 658 -> 0 per 2.5 s, Musicplayer body-class writes 453 -> 0, total idle mutations ~880 -> ~40)." },
     { version: 8.2, message: "Mutation-storm hardening: syncCountdownButton now compares before writing (class / aria-pressed / title / glyph), because the button is re-synced on every DOM change and unconditional writes themselves produce MutationRecords that can feed other plugins' observers. Measured with the List-cache frontend blocked: the paging buttons are still rewritten by other plugins (Page-Tag-Record re-titles them, Hotkey adds data-hotkey-tabindex), and serving the pre-8.1 main.js in that configuration still failed to mount on page 2 - so disabling List-cache is not a workaround. With 8.1/8.2 the viewer mounts on page 2 in both configurations." },
     { version: 8.1, message: "Paging fix: opening an image on page 2 or later could leave HFS's native viewer without the thumbnail strip (no plugin). HFS paging is client-side and the List-cache plugin re-applies the pager buttons' toggled class on every DOM change while the viewer opens; that mutation stream kept resetting the plugin's 60 ms mount timer, so mount() never ran. A pending mount is now coalesced (no longer reset by further mutations) and a 250 ms watchdog remounts whenever an image viewer is open without a mounted strip. Verified with headless Chrome on a 613-file folder at page size 50: page-1 and page-2+ images both open with the strip (counter 51 / 613)." },
@@ -55,11 +61,11 @@ exports.config = {
     // ============================================
     // === 1. Large Images ===
     // ============================================
-    // ── 縮圖品質（這三項會套用到 rejetto/thumbnails 外掛）──────────
-    // Image-browser 的暫時預覽圖就是 thumbnails 的 ?get=thumb，
-    // 所以在這裡直接調最方便。以管理員身分載入檔案頁面時，
-    // 前端會用官方 get_plugin / set_plugin API 把這裡的值合併寫進
-    // thumbnails 外掛（不會動到其他欄位）。
+    // 鈹€鈹€ 绺湒鍝佽唱锛堥€欎笁闋呮渻濂楃敤鍒?rejetto/thumbnails 澶栨帥锛夆攢鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+    // Image-browser 鐨勬毇鏅傞爯瑕藉湒灏辨槸 thumbnails 鐨??get=thumb锛?
+    // 鎵€浠ュ湪閫欒！鐩存帴瑾挎渶鏂逛究銆備互绠＄悊鍝¤韩鍒嗚級鍏ユ獢妗堥爜闈㈡檪锛?
+    // 鍓嶇鏈冪敤瀹樻柟 get_plugin / set_plugin API 鎶婇€欒！鐨勫€煎悎浣靛閫?
+    // thumbnails 澶栨帥锛堜笉鏈冨嫊鍒板叾浠栨瑒浣嶏級銆?
     pixels: {
         showIf: x => x.config_tab === 'large',
         type: 'number', defaultValue: 800, min: 10, max: 2000,
@@ -217,6 +223,12 @@ exports.configDialog = {
 };
 
 exports.changelog = [
+    { version: 8.9, message: "Zooming in now starts the original download immediately. Pressing the + button, keyboard + / =, or pinching no longer waits for the settle delay and no longer runs the huge-image countdown: the plugin calls forceHugeLoad() directly (which clears any countdown overlay and opens the gate), so the original starts downloading the moment you zoom and the thumbnail only stands in while it loads. Repeated triggers are ignored - an image that is already loading or displayed is skipped, so holding + does not restart the download. Verified with a 35.5 MB image: 250 ms after the zoom the showing src is already the original and no countdown overlay appeared." },
+    { version: 8.8, message: "Two drag fixes on touch devices. (1) The file-info bar now follows the drag: it updates on every switch in a light mode that reuses the list metadata (size / created / modified) instead of firing network requests, and the resolution / aspect / megapixels fill in after the release navigation. (2) No more strip twitch on release: navigateTo() reaches the target by clicking HFS's previous/next button one image at a time, and the strip used to follow every intermediate render - centering back and forth for a frame before settling. A new dragCommitting flag freezes the strip while that commit runs, so the only motion after release is the single smooth centering animation onto the committed image." },
+    { version: 8.7, message: "Mouse wheel acceleration is calmer: the fast-scroll threshold rises from 2.2 to 4.5 px/ms and the acceleration curve only starts at 0.6 px/ms, so ordinary notches - and even moderately quick ones - stay at one image per notch. Only genuinely fast spinning reaches the accelerated path, where the per-image threshold is 18 px, the minimum gap 60 ms and at most 3 images per event (a burst also resets after 220 ms). Slow scrolling is unchanged." },
+    { version: 8.6, message: "Stronger flick inertia and a velocity-aware mouse wheel. The glide now uses an explicit distance instead of exponential decay: travel = release speed x 90 ms, clamped to 0.35-2.6 items, animated with ease-out over 180-520 ms (a normal flick crosses one or two more images, a very fast one up to 2.6). The wheel now accumulates delta instead of one step per event: slow notches still switch exactly one image, while fast scrolling lowers the per-image threshold (55px -> 16px) and the gap between switches (110ms -> 55ms), up to 3 images per event - measured 4 notches at 260ms => +4 images, 10 notches at 25ms => +19 images." },
+    { version: 8.5, message: "Flick inertia on the thumbnail strip: releasing a fast drag now glides a little further instead of stopping dead. Velocity is sampled over the last ~120 ms, then the strip keeps moving with exponential damping (max ~1.6 items, ~420 ms), still updating the highlight / drag preview / counter and the Click-sounds + Click-vibration feedback as it crosses images; the single navigation commit happens only once it settles. A new touch during the glide finishes it immediately, and if the strip is removed mid-glide the state is cleaned up without committing." },
+    { version: 8.4, message: "Per-switch feedback while dragging the thumbnail strip: Click-sounds and Click-vibration only react to real pointerup/click events, so a touch drag stayed silent until release. The drag preview now calls window.clickVibration.tap() and window.clickSounds.click() on every index change (vibration first, then sound, matching a real tap so the delay sync still works). Click-sounds 1.8 exposes that small API (click / hover / load); both plugins are optional - when missing the calls are skipped silently." },
     { version: 8.3, message: "Version bump plus the upstream fixes this investigation led to: Page-Tag-Record 2.5 no longer rewrites the pager buttons' titles unless the text changes (it was emitting ~260 title mutations per second while a viewer was open), and List-Cache 6.2 only writes its pager 'data-current' / header CSS variable when the value changes. Those mutation storms were what starved the viewer mount on page 2+; Image-browser 8.1/8.2 already made the plugin immune, and these fixes remove the churn at its source." },
     { version: 8.2, message: "Mutation-storm hardening: syncCountdownButton now compares before writing (class / aria-pressed / title / glyph), because the button is re-synced on every DOM change and unconditional writes themselves produce MutationRecords that can feed other plugins' observers. Measured with the List-cache frontend blocked: the paging buttons are still rewritten by other plugins (Page-Tag-Record re-titles them, Hotkey adds data-hotkey-tabindex), and serving the pre-8.1 main.js in that configuration still failed to mount on page 2 - so disabling List-cache is not a workaround. With 8.1/8.2 the viewer mounts on page 2 in both configurations." },
     { version: 8.1, message: "Paging fix: opening an image on page 2 or later could leave HFS's native viewer without the thumbnail strip (no plugin). HFS paging is client-side and the List-cache plugin re-applies the pager buttons' toggled class on every DOM change while the viewer opens; that mutation stream kept resetting the plugin's 60 ms mount timer, so mount() never ran. A pending mount is now coalesced (no longer reset by further mutations) and a 250 ms watchdog remounts whenever an image viewer is open without a mounted strip. Verified with headless Chrome on a 613-file folder at page size 50: page-1 and page-2+ images both open with the strip (counter 51 / 613)." },
@@ -252,8 +264,8 @@ exports.init = api => {
         '.bmp', '.svg', '.avif'
     ];
 
-    // 瀏覽器無法直接顯示、必須先轉檔的格式。
-    // 轉檔由 TIFF-Support / Bmp-support / Psd-support 的 ?convert= 提供。
+    // 鐎忚鍣ㄧ劇娉曠洿鎺ラ’绀恒€佸繀闋堝厛杞夋獢鐨勬牸寮忋€?
+    // 杞夋獢鐢?TIFF-Support / Bmp-support / Psd-support 鐨??convert= 鎻愪緵銆?
     const CONVERTIBLE = {
         '.tif': 'tiff',
         '.tiff': 'tiff',
@@ -282,12 +294,12 @@ exports.init = api => {
     }
 
     // ============================================================
-    // 影像尺寸查詢：只讀檔頭，不串流整個檔案
+    // 褰卞儚灏哄鏌ヨ锛氬彧璁€妾旈牠锛屼笉涓叉祦鏁村€嬫獢妗?
     //
-    // 前端在「原圖還沒載入」時就想要 Ⓡ/Ⓐ/Ⓟ（解析度／比例／百萬像素）。
-    // 這裡直接讀檔頭（最多 256 KB）解析尺寸，I/O 極小、也不必把原圖
-    // 下載到瀏覽器。支援 jpg / png / gif / webp / bmp / tif / psd。
-    // 用法：GET <檔案路徑>?ib_meta=1 → {"w":4072,"h":2280}（失敗回 {}）
+    // 鍓嶇鍦ㄣ€屽師鍦栭倓娌掕級鍏ャ€嶆檪灏辨兂瑕?鈸?鈷?鈸咃紙瑙ｆ瀽搴︼紡姣斾緥锛忕櫨钀儚绱狅級銆?
+    // 閫欒！鐩存帴璁€妾旈牠锛堟渶澶?256 KB锛夎В鏋愬昂瀵革紝I/O 妤靛皬銆佷篃涓嶅繀鎶婂師鍦?
+    // 涓嬭級鍒扮€忚鍣ㄣ€傛敮鎻?jpg / png / gif / webp / bmp / tif / psd銆?
+    // 鐢ㄦ硶锛欸ET <妾旀璺緫>?ib_meta=1 鈫?{"w":4072,"h":2280}锛堝け鏁楀洖 {}锛?
     // ============================================================
     const META_HEAD_BYTES = 256 * 1024;
     const META_CACHE_MAX = 800;
@@ -413,17 +425,17 @@ exports.init = api => {
     }
 
     // ============================================================
-    // 直接開啟 TIFF / BMP / PSD 時不要讓瀏覽器「下載」
+    // 鐩存帴闁嬪暉 TIFF / BMP / PSD 鏅備笉瑕佽畵鐎忚鍣ㄣ€屼笅杓夈€?
     //
-    // HFS 對這些檔案回的是 image/tiff、image/vnd.adobe.photoshop 等
-    // 瀏覽器無法顯示的類型。放在 <img> 裡沒問題（我們的 viewer 用的是
-    // ?convert= 轉出來的 JPEG），但只要發生「文件層級」的開啟：
-    //   - 重新整理 / 下拉重新載入
-    //   - 另開分頁（HFS 的 Open 是 <a target="_blank" href="x.tif">）
-    //   - HFS 自己的 location.reload()（例如 405 download_starting）
-    // Chrome / Safari 就會把原檔存下來 → 使用者看到「莫名其妙的下載」。
-    // 這裡在「文件導覽」(Accept: text/html) 時改回一個極簡檢視頁，
-    // 顯示轉檔後的 JPEG，永遠不會觸發下載。
+    // HFS 灏嶉€欎簺妾旀鍥炵殑鏄?image/tiff銆乮mage/vnd.adobe.photoshop 绛?
+    // 鐎忚鍣ㄧ劇娉曢’绀虹殑椤炲瀷銆傛斁鍦?<img> 瑁℃矑鍟忛锛堟垜鍊戠殑 viewer 鐢ㄧ殑鏄?
+    // ?convert= 杞夊嚭渚嗙殑 JPEG锛夛紝浣嗗彧瑕佺櫦鐢熴€屾枃浠跺堡绱氥€嶇殑闁嬪暉锛?
+    //   - 閲嶆柊鏁寸悊 / 涓嬫媺閲嶆柊杓夊叆
+    //   - 鍙﹂枊鍒嗛爜锛圚FS 鐨?Open 鏄?<a target="_blank" href="x.tif">锛?
+    //   - HFS 鑷繁鐨?location.reload()锛堜緥濡?405 download_starting锛?
+    // Chrome / Safari 灏辨渻鎶婂師妾斿瓨涓嬩締 鈫?浣跨敤鑰呯湅鍒般€岃帿鍚嶅叾濡欑殑涓嬭級銆嶃€?
+    // 閫欒！鍦ㄣ€屾枃浠跺皫瑕姐€?Accept: text/html) 鏅傛敼鍥炰竴鍊嬫サ绨℃瑕栭爜锛?
+    // 椤ず杞夋獢寰岀殑 JPEG锛屾案閬犱笉鏈冭Ц鐧间笅杓夈€?
     // ============================================================
     function directOpenHtml(path, kind) {
         const sep = path.includes('?') ? '&' : '?';
@@ -447,8 +459,8 @@ exports.init = api => {
             'a{color:#6ab0ff}\n' +
             '</style></head><body>\n' +
             '<img id="v" src="' + src + '" alt="' + name + '">\n' +
-            '<div class="fail"><div>無法預覽 ' + name + '</div>' +
-            '<div><a href="' + dl + '">下載原始檔</a></div></div>\n' +
+            '<div class="fail"><div>鐒℃硶闋愯 ' + name + '</div>' +
+            '<div><a href="' + dl + '">涓嬭級鍘熷妾?/a></div></div>\n' +
             '<script>var v=document.getElementById("v");' +
             'v.onerror=function(){document.body.className="failed"};</script>\n' +
             '</body></html>';
@@ -456,24 +468,24 @@ exports.init = api => {
 
     function wantsViewerFor(ext, query, accept) {
         if (!CONVERTIBLE[ext]) return '';
-        // 明確的下載（?dl）與資源請求（?get= / ?convert=）一律放行
+        // 鏄庣⒑鐨勪笅杓夛紙?dl锛夎垏璩囨簮璜嬫眰锛?get= / ?convert=锛変竴寰嬫斁琛?
         if (query.dl !== undefined) return '';
         if (query.get !== undefined) return '';
         if (query.convert !== undefined) return '';
-        // 只有「文件導覽」才攔：<img> / fetch / XHR 不會帶 text/html
+        // 鍙湁銆屾枃浠跺皫瑕姐€嶆墠鏀旓細<img> / fetch / XHR 涓嶆渻甯?text/html
         if (!String(accept || '').toLowerCase().includes('text/html')) return '';
         return CONVERTIBLE[ext];
     }
 
     return {
         middleware: ctx => async () => {
-            // 整段包 try/catch：這裡只是「避免下載」的加分功能，
-            // 任何例外都不該讓正常的檔案請求失敗。
+            // 鏁存鍖?try/catch锛氶€欒！鍙槸銆岄伩鍏嶄笅杓夈€嶇殑鍔犲垎鍔熻兘锛?
+            // 浠讳綍渚嬪閮戒笉瑭茶畵姝ｅ父鐨勬獢妗堣珛姹傚け鏁椼€?
             try {
                 const path = ctx.path || '';
                 const ext = extOf(path);
 
-                // 影像尺寸查詢（?ib_meta=1）：只讀檔頭，取代原本的下載整張圖
+                // 褰卞儚灏哄鏌ヨ锛?ib_meta=1锛夛細鍙畝妾旈牠锛屽彇浠ｅ師鏈殑涓嬭級鏁村嫉鍦?
                 if (ctx.query && ctx.query.ib_meta !== undefined) {
                     const size = await readImageSize(ctx);
                     if (ctx.body && typeof ctx.body.destroy === 'function') {
@@ -505,7 +517,7 @@ exports.init = api => {
                 const kind = wantsViewerFor(ext, ctx.query || {}, accept);
                 if (!kind) return;
 
-                // 讓 HFS 已經開好的檔案串流收掉，避免檔案句柄殘留
+                // 璁?HFS 宸茬稉闁嬪ソ鐨勬獢妗堜覆娴佹敹鎺夛紝閬垮厤妾旀鍙ユ焺娈樼暀
                 if (ctx.body && typeof ctx.body.destroy === 'function') {
                     try { ctx.body.destroy(); } catch (e) { }
                 }

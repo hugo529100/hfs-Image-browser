@@ -173,7 +173,7 @@
                 row(['\u24C9\uFE0E'], 'Thumbnail mode (default): no countdown, no preloading'),
                 note('\u24C9 Thumbnail mode: every image stays on its thumbnail until you tap the main preview, zoom in, or switch to \u24B8. Switching back to \u24B8 starts the countdown for the current image right away, and the original loads when it ends.'),
                 note('\u24B8 Countdown mode: click the countdown overlay to load immediately.'),
-                note('Zooming in (+ button, keyboard + / =, or pinching) also loads the high-resolution image when only the thumbnail is shown.'),
+                note('Zooming in (+ button, keyboard + / =, or pinching) starts downloading the original right away - no settle delay and no countdown - and the thumbnail only stands in while it loads.'),
                 note('The chosen mode is remembered in this browser.'),
                 note('Super-large images are rendered with Canvas local drawing for smooth zoom and pan, without blocking the browser.'),
             ]),
