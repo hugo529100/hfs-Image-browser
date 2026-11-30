@@ -3,7 +3,6 @@
     const BUILTIN = {
         enableWheelSwitch: true,
         wheelDebounceMs: 120,
-        maxWheelStep: 5,
         maxTouchStep: 5,
         enableKeyboardNav: true,
         enableClickToSelect: true,
@@ -2585,8 +2584,28 @@
         }
     }
 
+    // ============================================================
+    // Auto-play 按鈕的標籤改成 Ⓐ（︎ 變體選擇符 + Ⓐ）。
+    // 原本的 "Auto-play"／"自動播放" 在豎屏時很佔寬度，縮成一個圈字後
+    // 跟其他圖示按鈕同寬；按鈕本身（含點擊行為、toggled 狀態）完全不動。
+    // HFS 重繪時會把標籤還原，所以每次同步都檢查一次。
+    // ============================================================
+    const AUTOPLAY_GLYPH = '\uFE0E\u24B6';
+
+    function syncAutoPlayLabel() {
+        const label = document.querySelector('.file-show .bar .controls button.small .label');
+        if (!label) return;
+        const text = (label.textContent || '').trim();
+        if (!text || text === AUTOPLAY_GLYPH) return;
+        // 只改「Auto-play」那個按鈕；倒數秒數的小按鈕（例如 "5"）不動
+        if (/^(auto-?play|自動播放|自动播放)$/i.test(text)) {
+            label.textContent = AUTOPLAY_GLYPH;
+        }
+    }
+
     function ensureCountdownButton() {
         if (!document.querySelector('.file-show')) return;
+        syncAutoPlayLabel();
         const existing = document.getElementById(COUNTDOWN_BTN_ID);
         if (existing && existing.isConnected) {
             syncCountdownButton();
@@ -3210,19 +3229,6 @@
     //      快的話一次事件最多推進 3 張。
     // 方向反轉或停頓超過 180ms 就視為新的一段，重新累積。
     // ============================================================
-    const WHEEL_CFG = {
-        slowStepPx: 55,      // 慢滾：每張需要累積的滾輪像素
-        fastStepPx: 18,      // 快滾：門檻降低（加速感）
-        fastRatePx: 4.5,     // px/ms，達到這個速度才算「快滾」（調高＝不那麼靈敏）
-        slowGapMs: 110,      // 慢滾時兩次換圖的最小間隔
-        minGapMs: 60,        // 快滾時的最小間隔
-        burstResetMs: 220,   // 停頓超過這個時間就重新累積
-        maxBatch: 3,         // 單次最多推進幾張
-    };
-    let wheelAcc = 0;
-    let wheelDir = 0;
-    let wheelLastAt = 0;
-    let wheelRate = 0;
     let wheelLastNavAt = 0;
 
     function onWheel(e) {
@@ -3230,43 +3236,18 @@
         if (zoomState.scale > 1) return;
         if (!state.images.length) return;
 
-        const now = performance.now();
         const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
         const dx = (e.deltaX || 0) * unit;
         const dy = (e.deltaY || 0) * unit;
-        const mag = Math.max(Math.abs(dx), Math.abs(dy));
-        if (!mag) return;
+        if (!dx && !dy) return;
         const dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 1 : -1) : (dy > 0 ? 1 : -1);
-
-        // 新的一段滾動（方向反轉或停頓夠久）→ 重新累積，回到慢速門檻
-        if (dir !== wheelDir || now - wheelLastAt > WHEEL_CFG.burstResetMs) {
-            wheelAcc = 0;
-            wheelRate = 0;
-        }
-        const dt = Math.max(1, now - wheelLastAt);
-        wheelRate = wheelRate * 0.55 + (mag / dt) * 0.45;
-        wheelDir = dir;
-        wheelLastAt = now;
-        wheelAcc += mag;
-
-        // 速度 → 0..1 的加速係數
-        const t = Math.max(0, Math.min(1, (wheelRate - 0.6) / (WHEEL_CFG.fastRatePx - 0.6)));
-        const stepPx = WHEEL_CFG.slowStepPx + (WHEEL_CFG.fastStepPx - WHEEL_CFG.slowStepPx) * t;
-        let steps = Math.floor(wheelAcc / stepPx);
-        if (steps <= 0) return;                        // 還沒累積夠，先不動
-        steps = Math.min(steps, WHEEL_CFG.maxBatch);
-
-        const gap = WHEEL_CFG.slowGapMs + (WHEEL_CFG.minGapMs - WHEEL_CFG.slowGapMs) * t;
-        if (now - wheelLastNavAt < gap) return;        // 太快了：保留累積，下個事件再推進
-
-        wheelAcc -= steps * stepPx;
-        if (wheelAcc < 0) wheelAcc = 0;
-        const target = Math.max(0, Math.min(state.images.length - 1, state.currentIndex + dir * steps));
-        if (target === state.currentIndex) return;
+        const now = performance.now();
         e.preventDefault();
         e.stopPropagation();
+        if (now - wheelLastNavAt < BUILTIN.wheelDebounceMs) return;
         wheelLastNavAt = now;
-        navigateTo(target);
+        const target = Math.max(0, Math.min(state.images.length - 1, state.currentIndex + dir));
+        if (target !== state.currentIndex) navigateTo(target);
     }
 
     function onKeyDown(e) {

@@ -261,6 +261,176 @@ body.theme-dark #root .file-show .showing-container {
 }
 
 /* ============================================================
+   頂部資訊列：參考影片播放器的排版（檔名在左、控制在右、單列不換行），
+   但保留 Auto-play 按鈕可用。只在「有縮圖條」= 圖片檢視時生效，
+   不會影響影片／音檔的 file-show。
+   窄屏時：控制列獨佔第一列（靠右），檔名換到第二列，省下豎屏寬度。
+   ============================================================ */
+.file-show:has(.ib-strip-container) .bar {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    flex-wrap: nowrap !important;
+    gap: 2px !important;          /* 按鈕之間 2px */
+}
+
+.file-show:has(.ib-strip-container) .bar > .filename {
+    flex: 0 1 auto !important;
+    min-width: 0;
+    margin: 0 !important;
+    padding-left: 8px !important;
+    font-size: 14px !important;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.file-show:has(.ib-strip-container) .bar > .controls {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: flex-end !important;
+    gap: 2px !important;          /* 按鈕之間 2px */
+    margin-left: auto !important;
+    min-width: 0;
+    flex-wrap: nowrap !important;
+}
+
+/* HFS 把 Auto-play（Ⓐ）和秒數（30）包在同一個 <div> 裡。把那個 wrapper 設成
+   display: contents，兩顆小按鈕就變成 .controls 的直接 flex 子項：
+   與左邊的 Ⓣ 同一個 align-items、同一列，不會被 wrapper 擠到下一行，
+   寬高也完全一致。 */
+.file-show:has(.ib-strip-container) .bar > .controls > div:has(> button.small) {
+    display: contents !important;
+}
+
+.file-show:has(.ib-strip-container) .bar > .controls > .entry-details {
+    flex: 0 0 auto !important;
+    margin-left: 0 !important;
+}
+
+.file-show:has(.ib-strip-container) .bar > .controls > button,
+.file-show:has(.ib-strip-container) .bar > .controls > div {
+    margin-left: 0 !important;
+}
+
+/* Auto-play：標籤已換成 Ⓐ，尺寸與旁邊的 icon-button 完全一致
+   （HFS 的 .icon-button 是 width:2em／height:1.8em／padding:.1em／font-size:108%，
+     .small 按鈕原本字級與內距都不同，所以直接覆寫成同一組數值）。
+   含 ON 時出現的「秒數」小按鈕。 */
+.file-show:has(.ib-strip-container) .bar .controls button.small {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2em;
+    height: 1.8em;
+    /* HFS 給 .icon-button 設了 margin-top:2px（垂直微調），
+       .small 沒有 ⇒ 會比隔壁高 1px；補上同樣的 margin-top 才會同水平。 */
+    margin: 2px 0 0 0;
+    /* 主題（Orange-theme）對 button.small 設了 min-height: 22px，
+       會讓 Auto-play 比旁邊 19px 的 icon-button 高，這裡歸零。 */
+    min-width: 0;
+    min-height: 0;
+    max-height: none;
+    padding: .1em;
+    font-size: 108%;
+    line-height: 1;
+    box-sizing: border-box;
+}
+
+.file-show:has(.ib-strip-container) .bar .controls button.small .label {
+    font-size: inherit;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    /* HFS 有 `button .label { margin-left: .4em }`（給圖示＋文字的按鈕用），
+       這裡只有一個圈字，留著會讓 Ⓐ 往右偏半個 margin ⇒ 歸零才能真正置中。 */
+    margin: 0 !important;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+}
+
+/* 窄屏（手機／豎屏）：單列 —— 大小／時間標籤 → 檔名（縮進、可縮、省略號）
+   → 按鈕（靠右），省掉一列高度。
+   .controls 改成 display: contents，讓 entry-details 與各按鈕變成 .bar 的
+   直接 flex 子項，才能用 order 排出「標籤、檔名、按鈕」的順序。 */
+@media (max-width: 720px) {
+    .file-show:has(.ib-strip-container) .bar {
+        flex-wrap: nowrap !important;
+        justify-content: flex-start !important;
+        row-gap: 0 !important;
+    }
+
+    .file-show:has(.ib-strip-container) .bar > .controls {
+        display: contents !important;
+        margin-left: 0 !important;
+        min-width: 0;
+    }
+
+    /* 順序：檔名 → comment → 大小／時間 → 按鈕
+       （HFS 的 DOM 順序是 filename → comment → controls，但 controls 被拆成
+         contents 後，沒有 order 的 comment 會變成 0 而排到最前面，所以三組都要明給 order。） */
+    .file-show:has(.ib-strip-container) .bar > .filename {
+        order: 1;
+        /* 檔名是「唯一可壓縮」的項目：空間不夠時它先縮、用省略號；
+           comment 與大小／時間保持完整（comment 一定要看得到）。
+           不撐滿，剩餘空間留給按鈕前的 auto margin。 */
+        flex: 0 1 auto !important;
+        min-width: 3.5em;
+        max-width: 55%;
+        padding-left: 10px !important;   /* 縮進 */
+        font-size: 13px !important;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .file-show:has(.ib-strip-container) .bar > .entry-comment {
+        order: 2;
+        /* 不壓縮：comment 一定要完整可見（只有超長 comment 才會在 35% 處省略） */
+        flex: 0 0 auto !important;
+        min-width: 0;
+        max-width: 35%;
+        margin-left: 0 !important;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .file-show:has(.ib-strip-container) .bar > .controls > .entry-details {
+        order: 3;
+        flex: 0 0 auto !important;
+        margin-left: 0 !important;
+    }
+
+    .file-show:has(.ib-strip-container) .bar > .controls button,
+    .file-show:has(.ib-strip-container) .bar > .controls > div:not(:has(> button.small)) {
+        order: 4;
+        flex: 0 0 auto;
+        margin-left: 0 !important;
+    }
+
+    /* 第一顆按鈕（Help）吃掉左側剩餘空間 ⇒ 按鈕群靠右 */
+    .file-show:has(.ib-strip-container) .bar > .controls > button:first-of-type {
+        margin-left: auto !important;
+    }
+}
+
+/* 超窄機（≤360px）：把 comment 上限再收一點，避免 comment + 最小檔名 + 按鈕
+   加起來超過列寬（comment 仍完整可見，只有超長 comment 才省略）。 */
+@media (max-width: 360px) {
+    .file-show:has(.ib-strip-container) .bar > .entry-comment {
+        max-width: 28% !important;
+    }
+
+    .file-show:has(.ib-strip-container) .bar > .filename {
+        min-width: 3em !important;
+    }
+}
+
+/* ============================================================
    Bottom info bar
    ============================================================ */
 .ib-bar {
@@ -500,8 +670,9 @@ body.theme-dark .ib-file-info .ib-meta.ib-meta-unknown {
    兩種模式都只用 HFS 原生外觀；圖標本身就是模式指示，
    不做半透明／暗調處理。
    ============================================================ */
-.file-show .bar .ib-countdown-btn {
-    margin-right: 4px;
+/* 按鈕間距統一交給 .bar / .controls 的 gap: 2px，這裡不再另外加邊距 */
+.file-show:has(.ib-strip-container) .bar > .controls .ib-countdown-btn {
+    margin-right: 0;
 }
 
 /* 讓 Ⓒ / Ⓣ 跟 help 的 "?" 一樣在按鈕正中央：

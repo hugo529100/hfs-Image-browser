@@ -138,7 +138,7 @@
             divider(),
             section('Navigation', [
                 row(['\u2190\uFE0E', '\u2192\uFE0E'], 'Previous / next image'),
-                row(['Mouse wheel'], 'Switch images \u2014 scroll faster to skip multiple'),
+                row(['Mouse wheel'], 'Switch images \u2014 one image per wheel step'),
                 row(['Click thumbnail'], 'Jump directly to that image'),
                 row(['Drag thumbnail strip'], 'Browse and switch quickly'),
                 row(['Home', 'End'], 'Jump to first / last image'),
